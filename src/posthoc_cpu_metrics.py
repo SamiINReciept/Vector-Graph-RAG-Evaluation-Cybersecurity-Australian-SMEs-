@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 from typing import List, Tuple, Dict
@@ -69,16 +70,14 @@ def build_context_string(contexts_cell) -> str:
 
 
 def meteor_safe(ref: str, hyp: str) -> float:
+    # meteor_score expects tokenised input (list of tokens), not raw strings.
     ref = (ref or "").strip()
     hyp = (hyp or "").strip()
     if not ref and not hyp:
         return 1.0
     if not ref or not hyp:
         return 0.0
-    try:
-        return float(meteor_score([ref], hyp))
-    except Exception:
-        return 0.0
+    return float(meteor_score([ref.split()], hyp.split()))
 
 
 # ---------- CPU RAG evaluator ----------
@@ -254,32 +253,30 @@ def process_pipeline(csv_path: Path, evaluator: CPURAGEvaluator) -> Tuple[pd.Dat
 
 # ---------- Main ----------
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Post-hoc CPU-only metrics over *_raw.csv")
+    parser.add_argument(
+        "--results-dir", default="results",
+        help="Directory containing {pipeline}_raw.csv files (default: results).",
+    )
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
     ensure_nltk()
 
-    results_dir = Path("results")
+    results_dir = Path(args.results_dir)
     if not results_dir.exists():
-        raise FileNotFoundError("results/ directory not found. Run evaluate_pipelines first.")
+        raise FileNotFoundError(f"{results_dir}/ directory not found. Run evaluate_pipelines first.")
 
     evaluator = CPURAGEvaluator()
 
-    expected = [
-        "vector_llama_raw.csv",
-        "vector_mistral_raw.csv",
-        "vector_qwen_raw.csv",
-        "graph_llama_raw.csv",
-        "graph_mistral_raw.csv",
-        "graph_qwen_raw.csv",
-    ]
+    raw_files = sorted(results_dir.glob("*_raw.csv"))
 
     summaries = []
 
-    for fname in expected:
-        csv_path = results_dir / fname
-        if not csv_path.exists():
-            print(f"WARNING: {csv_path} not found, skipping.")
-            continue
-
+    for csv_path in raw_files:
         df, summary = process_pipeline(csv_path, evaluator)
 
         out_path = results_dir / f"{summary['pipeline']}_with_cpu_metrics.csv"

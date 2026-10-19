@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from dataclasses import dataclass
@@ -9,32 +10,10 @@ from neo4j import GraphDatabase
 
 from .config_loader import load_config
 from .llm_backend import LLMBackend, LLMConfig
+from .triple_schema import ALLOWED_ENTITY_TYPES, ALLOWED_REL_TYPES
 
-
-# Allowed schema types — must match what you used when building the KG
-ALLOWED_ENTITY_TYPES = [
-    "Organization",
-    "GovernmentBody",
-    "PolicyOrRegulation",
-    "ThreatOrAttack",
-    "Vulnerability",
-    "ControlOrMeasure",
-    "AssetOrData",
-    "ImpactOrOutcome",
-    "Other",
-]
-
-ALLOWED_REL_TYPES = [
-    "TARGETS",
-    "MITIGATES",
-    "CAUSES",
-    "LEADS_TO",
-    "REQUIRES",
-    "APPLIES_TO",
-    "RESPONSIBLE_FOR",
-    "LOCATED_IN",
-    "RELATED_TO",
-]
+# ALLOWED_ENTITY_TYPES / ALLOWED_REL_TYPES come from triple_schema (the
+# single source of truth for the KG schema).
 
 
 @dataclass
@@ -80,17 +59,26 @@ class GraphRAG:
       - deterministic Cypher templates (no NL->Cypher)
     """
 
-    def __init__(self, cfg_path: str):
+    def __init__(self, cfg_path: str, llm: LLMBackend | None = None):
         self.cfg = load_config(cfg_path)
 
-        llm_cfg = LLMConfig(**self.cfg["llm"])
-        self.llm = LLMBackend(llm_cfg)
+        # LLM backend — reuse a pre-loaded one if given (the evaluation harness
+        # loads each model once), otherwise build our own from config.
+        if llm is not None:
+            self.llm = llm
+        else:
+            llm_cfg = LLMConfig(**self.cfg["llm"])
+            self.llm = LLMBackend(llm_cfg)
 
         graph_cfg = self.cfg["graph"]
         self.driver = GraphDatabase.driver(
             graph_cfg["neo4j_uri"],
             auth=(graph_cfg["neo4j_user"], graph_cfg["neo4j_password"]),
         )
+
+        # Cache of distinct entity names, built lazily on first fuzzy-keyword
+        # lookup — one query per process, not per question.
+        self._entity_names_cache: Optional[List[str]] = None
 
     # ---------- INTENT EXTRACTION (LLM) ----------
 
@@ -108,11 +96,11 @@ GRAPH SCHEMA:
 
 - Nodes use label: Entity
 - Entity.type is one of:
-  {", ".join(ALLOWED_ENTITY_TYPES)}
+  {", ".join(sorted(ALLOWED_ENTITY_TYPES))}
 
 - Relationships use type: RELATION
 - RELATION.type is one of:
-  {", ".join(ALLOWED_REL_TYPES)}
+  {", ".join(sorted(ALLOWED_REL_TYPES))}
 
 Given the user's QUESTION, identify:
 
@@ -258,6 +246,69 @@ Rules:
         raw = self.llm.generate(prompt, max_new_tokens=128)
         return self._parse_intent_json(raw, question)
 
+    # ---------- FUZZY KEYWORD EXPANSION ----------
+
+    def _entity_names(self) -> List[str]:
+        if self._entity_names_cache is None:
+            with self.driver.session() as session:
+                result = session.run("MATCH (e:Entity) RETURN DISTINCT e.name AS name")
+                self._entity_names_cache = [r["name"] for r in result if r["name"]]
+        return self._entity_names_cache
+
+    def _fuzzy_expand_keywords(self, keywords: List[str]) -> List[str]:
+        """
+        Expand each keyword with real entity names that either (a) are a close
+        string match (typos/partial words) or (b) are an acronym match — the
+        keyword's letters equal a multi-word entity name's initials (e.g. "mfa"
+        -> "Multi-Factor Authentication"). The current exact-CONTAINS Cypher
+        filter can't catch either case on its own.
+        """
+        if not keywords:
+            return keywords
+
+        names = self._entity_names()
+        lower_names = [n.lower() for n in names]
+        expanded = set(keywords)
+
+        for kw in keywords:
+            kw_l = kw.lower().strip()
+            if not kw_l:
+                continue
+            if kw_l.isalpha() and len(kw_l) >= 2:
+                for name_l in lower_names:
+                    words = re.findall(r"[a-z0-9]+", name_l)
+                    initials = "".join(w[0] for w in words if w)
+                    if kw_l == initials:
+                        expanded.add(name_l)
+            close = difflib.get_close_matches(kw_l, lower_names, n=2, cutoff=0.8)
+            expanded.update(close)
+
+        return list(expanded)
+
+    # ---------- 1-HOP KEYWORD EXPANSION ----------
+
+    def _keyword_1hop_facts(self, keywords: List[str], limit: int) -> List[GraphFact]:
+        """
+        Relaxation tier between the strict/keyword-filtered Cypher and total
+        failure: find any entity whose name matches a keyword (regardless of
+        type), then pull its 1-hop neighbourhood in either direction. Broader
+        recall than the keyword-on-both-ends filter, but still targeted —
+        unlike the generic random-sample fallback.
+        """
+        if not keywords:
+            return []
+
+        cypher = """
+MATCH (e:Entity)
+WHERE ANY(kw IN $keywords WHERE toLower(e.name) CONTAINS toLower(kw))
+MATCH (e)-[r:RELATION]-(other:Entity)
+WITH startNode(r) AS h, r, endNode(r) AS t
+RETURN DISTINCT h.name AS head, r.type AS relation, t.name AS tail
+LIMIT $limit
+""".strip()
+        params = {"keywords": keywords, "limit": limit}
+        return self.run_cypher(cypher, params)
+
     # ---------- CYPHER BUILDING (DETERMINISTIC) ----------
 
     def build_cypher(self, intent: GraphIntent, limit: int = 25) -> tuple[str, Dict[str, Any]]:
@@ -347,16 +398,40 @@ Question: {question}
 Answer (one concise paragraph):
 """
 
-    def answer(self, question: str, max_facts: int = 25) -> Dict[str, Any]:
+    def answer(
+        self,
+        question: str,
+        max_facts: int = 25,
+        fallback: str = "generic",
+        expand_1hop: bool = False,
+        fuzzy_keywords: bool = False,
+    ) -> Dict[str, Any]:
         """
         Full GraphRAG pipeline with deterministic Cypher:
         - LLM: extract intent (types + keywords)
         - Template: build Cypher
         - Neo4j: fetch facts
         - LLM: answer from facts
+
+        fallback: "generic" (random unrelated sample when nothing matches)
+        or "honest" (leave facts
+        empty so the LLM is instructed to say it lacks evidence, instead of
+        answering off an unrelated sample).
+        expand_1hop: try a keyword-anchored 1-hop expansion
+        before falling back to `fallback`.
+        fuzzy_keywords: expand intent keywords with close
+        string / acronym matches against real entity names before querying.
         """
         # Step 1: intent
         intent = self.extract_intent(question)
+        if fuzzy_keywords:
+            intent = GraphIntent(
+                head_type=intent.head_type,
+                tail_type=intent.tail_type,
+                relations=intent.relations,
+                head_keywords=self._fuzzy_expand_keywords(intent.head_keywords),
+                tail_keywords=self._fuzzy_expand_keywords(intent.tail_keywords),
+            )
 
         # Step 2: build & run Cypher
         cypher, params = self.build_cypher(intent, limit=max_facts)
@@ -375,8 +450,17 @@ Answer (one concise paragraph):
             cypher, params = self.build_cypher(relaxed_intent, limit=max_facts)
             facts = self.run_cypher(cypher, params)
 
-        # Step 4: if still nothing, generic graph sample
-        if not facts:
+        # Step 3.5: keyword-anchored 1-hop expansion
+        if not facts and expand_1hop:
+            print("[INFO] No facts after relaxing. Trying keyword-anchored 1-hop expansion.")
+            combined_kws = list(set(intent.head_keywords) | set(intent.tail_keywords))
+            facts = self._keyword_1hop_facts(combined_kws, limit=max_facts)
+            if facts:
+                cypher = f"<1-hop expansion around keywords {combined_kws}>"
+
+        # Step 4: still nothing — generic sample or an honest
+        # empty-evidence admission
+        if not facts and fallback == "generic":
             print("[INFO] No facts found even after relaxing. Using generic graph sample.")
             cypher = """
 MATCH (h:Entity)-[r:RELATION]->(t:Entity)
@@ -385,6 +469,8 @@ LIMIT $limit
 """.strip()
             params = {"limit": max_facts}
             facts = self.run_cypher(cypher, params)
+        elif not facts:
+            print("[INFO] No facts found even after relaxing. Reporting insufficient evidence (fallback='honest').")
 
         if len(facts) > max_facts:
             facts = facts[:max_facts]
@@ -433,458 +519,3 @@ if __name__ == "__main__":
     for f in result["facts"]:
         print(f"  - {f.head} --{f.relation}--> {f.tail}")
     print("\nAnswer:\n", result["answer"])
-
-
-
-
-
-
-#for llama
-# python -m src.graph_rag --config config/vector_llama.yaml \
-#   --question "Which cyber security controls help Australian small businesses mitigate phishing attacks?"
-
-# for mistral
-# python -m src.graph_rag --config config/vector_mistral.yaml \
-#   --question "What impacts do ransomware incidents have on small businesses in Australia?"
-
-# for qwen
-# python -m src.graph_rag --config config/vector_qwen.yaml \
-#   --question "Which government bodies are responsible for cyber security guidance for Australian SMEs?"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# from __future__ import annotations
-
-# import re
-# from dataclasses import dataclass
-# from typing import List, Dict, Any, Optional
-
-# from neo4j import GraphDatabase
-# from neo4j.exceptions import CypherSyntaxError, Neo4jError
-
-# from .config_loader import load_config
-# from .llm_backend import LLMBackend, LLMConfig
-
-
-# def clean_answer_text(text: str, max_sentences: int = 4) -> str:
-#     """
-#     Post-process LLM output:
-#     - strip whitespace
-#     - keep only the first N sentences
-#     - drop trailing meta-instructions / repetition
-#     """
-#     text = text.strip()
-#     if not text:
-#         return text
-
-#     # crude sentence split: split on . ! ? followed by whitespace
-#     sentences = re.split(r"(?<=[.!?])\s+", text)
-#     sentences = [s.strip() for s in sentences if s.strip()]
-
-#     if not sentences:
-#         return ""
-
-#     clipped = " ".join(sentences[:max_sentences])
-#     return clipped.strip()
-
-
-
-# @dataclass
-# class GraphFact:
-#     head: str
-#     relation: str
-#     tail: str
-
-
-# class GraphRAG:
-#     """
-#     Simple GraphRAG:
-#     - LLM generates Cypher from a natural language question
-#     - Cypher is executed on the Neo4j Aura KG
-#     - Results are turned into facts and fed back to the LLM to answer
-#     """
-
-#     def __init__(self, cfg_path: str):
-#         self.cfg = load_config(cfg_path)
-
-#         llm_cfg = LLMConfig(**self.cfg["llm"])
-#         self.llm = LLMBackend(llm_cfg)
-
-#         graph_cfg = self.cfg["graph"]
-#         self.driver = GraphDatabase.driver(
-#             graph_cfg["neo4j_uri"],
-#             auth=(graph_cfg["neo4j_user"], graph_cfg["neo4j_password"]),
-#         )
-
-#     # --------- 1. NL -> Cypher generation ---------
-
-#     def build_cypher_prompt(self, question: str) -> str:
-#         """
-#         Prompt the LLM to generate a single Cypher query for our schema.
-#         Schema reminder:
-#           - Nodes: (:Entity {name, type})
-#           - Relationships: (:Entity)-[:RELATION {type, source_doc, chunk_id}]->(:Entity)
-#         We always want: RETURN head, relation, tail
-#         """
-#         prompt = f"""You are an expert Cypher query generator for a Neo4j knowledge graph
-# about cybersecurity and small businesses in Australia.
-
-# GRAPH SCHEMA:
-# - Nodes have label :Entity with properties:
-#   - name: string (entity name, e.g. "Small businesses", "Phishing", "ACSC")
-#   - type: string (one of: Organization, GovernmentBody, PolicyOrRegulation,
-#     ThreatOrAttack, Vulnerability, ControlOrMeasure, AssetOrData,
-#     ImpactOrOutcome, Other)
-
-# - Relationships have type :RELATION with properties:
-#   - type: string (semantic relation, one of:
-#     TARGETS, MITIGATES, CAUSES, LEADS_TO, REQUIRES, APPLIES_TO,
-#     RESPONSIBLE_FOR, LOCATED_IN, RELATED_TO)
-#   - source_doc: string (source document)
-#   - chunk_id: string (source text chunk id)
-
-# PATTERN:
-# - Queries typically look like:
-#   MATCH (h:Entity)-[r:RELATION]->(t:Entity)
-#   WHERE ...
-#   RETURN h.name AS head, r.type AS relation, t.name AS tail
-#   LIMIT 25
-
-# TASK:
-# Given the user's question, write ONE Cypher query that:
-# - Uses the above schema
-# - Focuses on relevant entities and relations
-# - Returns columns: head, relation, tail
-# - Includes a LIMIT (e.g. 25)
-
-# RULES:
-# - Output ONLY the Cypher query text, no explanation, no English sentences.
-# - Do NOT include multiple queries; output exactly one query.
-# - Do NOT prefix with "Cypher:" or wrap in triple backticks.
-
-# EXAMPLES:
-
-# Q: "Which controls help small businesses mitigate phishing attacks?"
-# Cypher:
-# MATCH (h:Entity)-[r:RELATION]->(t:Entity)
-# WHERE h.type = "ControlOrMeasure"
-#   AND t.type = "ThreatOrAttack"
-#   AND toLower(t.name) CONTAINS "phishing"
-#   AND r.type = "MITIGATES"
-# RETURN h.name AS head, r.type AS relation, t.name AS tail
-# LIMIT 25
-
-# Q: "What impacts do ransomware incidents have on Australian small businesses?"
-# Cypher:
-# MATCH (h:Entity)-[r:RELATION]->(t:Entity)
-# WHERE h.type = "ThreatOrAttack"
-#   AND toLower(h.name) CONTAINS "ransomware"
-#   AND t.type = "ImpactOrOutcome"
-# RETURN h.name AS head, r.type AS relation, t.name AS tail
-# LIMIT 25
-
-# Q: "Which government bodies are responsible for cyber security guidance?"
-# Cypher:
-# MATCH (h:Entity)-[r:RELATION]->(t:Entity)
-# WHERE h.type = "GovernmentBody"
-#   AND r.type = "RESPONSIBLE_FOR"
-# RETURN h.name AS head, r.type AS relation, t.name AS tail
-# LIMIT 25
-
-# Now generate a Cypher query for this question:
-
-# Q: "{question}"
-# Cypher:
-# """
-#         return prompt
-
-#     def _extract_cypher(self, raw: str) -> str:
-#         """
-#         Extract a clean Cypher query from the LLM output.
-
-#         - If there's a ``` ``` block, use its contents.
-#         - Otherwise, take only lines that look like Cypher
-#           (MATCH/WHERE/RETURN/etc.) and stop when we see plain English.
-#         """
-#         # Strip code fences if present
-#         code_block = re.search(
-#             r"```(?:cypher)?(.*?)```",
-#             raw,
-#             re.DOTALL | re.IGNORECASE,
-#         )
-#         if code_block:
-#             candidate = code_block.group(1).strip()
-#         else:
-#             candidate = raw.strip()
-
-#         cypher_lines = []
-#         started = False
-
-#         for line in candidate.splitlines():
-#             stripped = line.strip()
-#             if not stripped:
-#                 continue
-
-#             lower = stripped.lower()
-#             is_cypher_line = lower.startswith(
-#                 (
-#                     "match ",
-#                     "optional match",
-#                     "where ",
-#                     "with ",
-#                     "return ",
-#                     "limit ",
-#                     "call ",
-#                     "unwind ",
-#                     "merge ",
-#                     "create ",
-#                     "delete ",
-#                 )
-#             )
-
-#             if is_cypher_line:
-#                 cypher_lines.append(stripped)
-#                 started = True
-#             else:
-#                 # after we've started collecting cypher lines,
-#                 # treat the first non-cypher-looking line as the end
-#                 if started:
-#                     break
-
-#         cypher = "\n".join(cypher_lines).strip()
-#         return cypher
-
-
-#     def generate_cypher(self, question: str) -> str:
-#         prompt = self.build_cypher_prompt(question)
-#         raw = self.llm.generate(prompt, max_new_tokens=256)
-#         cypher = self._extract_cypher(raw)
-#         return cypher
-
-#     # --------- 2. Run Cypher and collect facts ---------
-
-#     def run_cypher(self, cypher: str) -> List[GraphFact]:
-#         facts: List[GraphFact] = []
-#         with self.driver.session() as session:
-#             try:
-#                 result = session.run(cypher)
-#             except (CypherSyntaxError, Neo4jError) as e:
-#                 raise RuntimeError(f"Cypher execution error: {e}") from e
-
-#             for record in result:
-#                 # Expect aliases: head, relation, tail
-#                 head = record.get("head")
-#                 relation = record.get("relation")
-#                 tail = record.get("tail")
-
-#                 if head and tail:
-#                     facts.append(
-#                         GraphFact(
-#                             head=str(head),
-#                             relation=str(relation) if relation else "",
-#                             tail=str(tail),
-#                         )
-#                     )
-#         return facts
-
-#     # --------- 3. Answer question using graph facts ---------
-
-#     def build_answer_prompt(self, question: str, facts: List[GraphFact]) -> str:
-#         if facts:
-#             facts_text = "\n".join(
-#                 f"- {f.head} --{f.relation}--> {f.tail}" for f in facts
-#             )
-#         else:
-#             facts_text = "(no relevant facts were retrieved from the knowledge graph)"
-
-#         prompt = f"""You are answering a question using ONLY the following facts from a
-# cybersecurity knowledge graph about Australian small businesses.
-
-# FACTS:
-# {facts_text}
-
-# INSTRUCTIONS:
-# - Use ONLY these facts. Do NOT add any outside knowledge or assumptions.
-# - If the facts do not mention a specific control, do NOT invent it.
-# - If the facts are insufficient to answer, say exactly:
-#   "I do not have enough information from the knowledge graph to answer this question."
-# - Write a single concise paragraph (3–5 sentences).
-# - Do NOT include notes, explanations of your reasoning, or self-corrections.
-# - Do NOT repeat the question.
-# - Do NOT output anything after the answer paragraph.
-
-# Question: {question}
-
-# Answer (one concise paragraph):
-# """
-#         return prompt
-
-
-
-#     def build_keyword_cypher(self, question: str, limit: int = 25) -> str:
-#         """
-#         Simple deterministic fallback:
-#         - Extract a few keywords from the question
-#         - Match any triples where head or tail name contains those keywords
-#         """
-#         # very simple keyword filter: words >=4 chars, not in stoplist
-#         tokens = re.findall(r"[A-Za-z]{4,}", question.lower())
-#         stop = {
-#             "which", "what", "when", "where", "help", "helps", "helping",
-#             "mitigate", "mitigates", "mitigating", "small", "business",
-#             "businesses", "australian", "australia", "cyber", "security",
-#             "threat", "threats", "related", "about", "that", "with", "from",
-#         }
-#         keywords = [t for t in tokens if t not in stop]
-#         keywords = keywords[:3]  # keep top 3 to keep query reasonable
-
-#         if keywords:
-#             where_parts = []
-#             for kw in keywords:
-#                 where_parts.append(
-#                     f"toLower(h.name) CONTAINS '{kw}'"
-#                 )
-#                 where_parts.append(
-#                     f"toLower(t.name) CONTAINS '{kw}'"
-#                 )
-#             where_clause = " OR ".join(where_parts)
-#         else:
-#             where_clause = "true"
-
-#         cypher = f"""
-# MATCH (h:Entity)-[r:RELATION]->(t:Entity)
-# WHERE {where_clause}
-# RETURN h.name AS head, r.type AS relation, t.name AS tail
-# LIMIT {limit}
-# """.strip()
-#         return cypher
-
-
-#     def answer(
-#         self,
-#         question: str,
-#         max_facts: int = 25,
-#         retry_on_error: bool = True,
-#     ) -> Dict[str, Any]:
-#         """
-#         Full GraphRAG pipeline, with robust fallbacks:
-#         - Try LLM -> Cypher
-#         - If Cypher looks bad or fails, use keyword-based Cypher
-#         - If that returns no facts, use generic fallback
-#         """
-#         # ---- Step 1: try LLM-generated Cypher ----
-#         cypher = self.generate_cypher(question)
-#         print("Generated Cypher:\n", cypher)
-
-#         def looks_incomplete(c: str) -> bool:
-#             low = c.lower()
-#             return ("return " not in low) or ("-[" not in c and ":RELATION" not in c)
-
-#         # If the LLM output looks obviously incomplete, skip straight to keyword-based
-#         if not cypher or looks_incomplete(cypher):
-#             print("[INFO] LLM Cypher looks incomplete, using keyword-based Cypher.")
-#             cypher = self.build_keyword_cypher(question)
-
-#         # ---- Step 2: run primary Cypher (LLM or keyword-based) ----
-#         try:
-#             facts = self.run_cypher(cypher)
-#         except RuntimeError as e:
-#             print("[WARN] Primary Cypher failed:", e)
-#             # If primary fails, fall back to keyword-based query once
-#             if "build_keyword" not in cypher:
-#                 print("[INFO] Falling back to keyword-based Cypher after error.")
-#                 cypher = self.build_keyword_cypher(question)
-#                 try:
-#                     facts = self.run_cypher(cypher)
-#                 except RuntimeError as e2:
-#                     print("[WARN] Keyword-based Cypher also failed:", e2)
-#                     facts = []
-#             else:
-#                 facts = []
-
-#         # ---- Step 3: if still no facts, generic fallback query ----
-#         if not facts:
-#             print("[INFO] Primary/keyword queries returned no facts. Using generic fallback Cypher.")
-#             fallback_cypher = """
-# MATCH (h:Entity)-[r:RELATION]->(t:Entity)
-# RETURN h.name AS head, r.type AS relation, t.name AS tail
-# LIMIT 25
-# """.strip()
-#             try:
-#                 facts = self.run_cypher(fallback_cypher)
-#                 cypher = fallback_cypher
-#             except RuntimeError as e:
-#                 print("[WARN] Generic fallback Cypher also failed:", e)
-#                 facts = []
-
-#         # ---- Truncate and answer ----
-#         if len(facts) > max_facts:
-#             facts = facts[:max_facts]
-
-#         answer_prompt = self.build_answer_prompt(question, facts)
-#         answer_text = self.llm.generate(answer_prompt, max_new_tokens=256)
-#         answer_text = clean_answer_text(answer_text, max_sentences=4)
-
-#         # Keep only the first paragraph (before first blank line)
-#         # answer_text = answer_text.strip()
-#         # parts = answer_text.split("\n\n")
-#         # answer_text = parts[0].strip()
-
-
-#         return {
-#             "question": question,
-#             "cypher": cypher,
-#             "facts": facts,
-#             "answer": answer_text,
-#         }
-
-
-
-
-# if __name__ == "__main__":
-#     import argparse
-
-#     parser = argparse.ArgumentParser(description="Simple GraphRAG demo")
-#     parser.add_argument(
-#         "--config",
-#         type=str,
-#         default="config/vector_llama.yaml",
-#         help="Path to YAML config (must contain llm + graph sections)",
-#     )
-#     parser.add_argument(
-#         "--question",
-#         type=str,
-#         default="Which controls help Australian small businesses mitigate phishing or scam-related cyber threats?",
-#         help="Test question to ask via GraphRAG",
-#     )
-
-#     args = parser.parse_args()
-
-#     rag = GraphRAG(args.config)
-#     result = rag.answer(args.question, max_facts=25)
-
-#     print("\n=== GRAPH RAG RESULT ===")
-#     print("Q:", result["question"])
-#     print("\nCypher used:\n", result["cypher"])
-#     print("\nFacts used:")
-#     for f in result["facts"]:
-#         print(f"  - {f.head} --{f.relation}--> {f.tail}")
-#     print("\nAnswer:\n", result["answer"])
-
-

@@ -46,12 +46,14 @@ def compute_all_metrics(
         return EvalMetrics(meteor=0.0, bert_f1=0.0, cosine=0.0)
 
     # ----- METEOR -----
+    # meteor_score expects tokenised input (list of tokens), not raw strings.
     meteor_scores = []
     for r, h in zip(refs, hyps):
-        try:
-            meteor_scores.append(meteor_score([r], h))
-        except Exception:
+        r, h = (r or "").strip(), (h or "").strip()
+        if not r or not h:
             meteor_scores.append(0.0)
+            continue
+        meteor_scores.append(meteor_score([r.split()], h.split()))
     meteor_avg = float(np.mean(meteor_scores))
 
     # ----- BERTScore -----

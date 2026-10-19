@@ -2,32 +2,33 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-dist/
-build/
-*.egg
 venv/
 .venv/
 
-# Data (large files / generated)
-data/corpus.pkl
-data/kg_nodes.pkl
-data/kg_edges.pkl
-data/vector_store/
-data/pdfs/
+# Secrets
+.env
 
-# Generated visualizations
+# Source documents and generated data (rebuilt by the pipeline)
+data/pdfs/
+data/vector_store/
+data/corpus.pkl
+data/triples_raw.json
+data/triples_kept.json
+data/triples_rejected.json
+
+# Generated visualisations
 graph.html
+lib/
 kg_hairball.jpg
+kg_hairball.hub.json
 kg_zoom.jpg
 kg_composite.jpg
 
-# IDE
+# Ad hoc evaluation runs (published results live directly under results/)
+results/my_run/
+
+# IDE / OS
 .vscode/
 .idea/
-
-# OS
-Thumbs.db
 .DS_Store
-
-# Misc
-*.pyc
+Thumbs.db

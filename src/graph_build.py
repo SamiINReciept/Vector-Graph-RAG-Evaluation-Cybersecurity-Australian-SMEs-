@@ -1,44 +1,20 @@
 from __future__ import annotations
 
+import argparse
 import json
 import pickle
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Dict, Any, Tuple, Optional
-
-from neo4j import GraphDatabase
+from typing import List, Dict, Any, Optional, Set
 
 from .config_loader import load_config
 from .llm_backend import LLMBackend, LLMConfig
 from .ingest import Chunk
+from .triple_schema import ALLOWED_ENTITY_TYPES, ALLOWED_REL_TYPES
 
-# --------- Cyber/SMB schema config ---------
-# Based on your NotebookLM summary
-
-ALLOWED_ENTITY_TYPES = {
-    "Organization",
-    "GovernmentBody",
-    "PolicyOrRegulation",
-    "ThreatOrAttack",
-    "Vulnerability",
-    "ControlOrMeasure",
-    "AssetOrData",
-    "ImpactOrOutcome",
-    "Other",
-}
-
-ALLOWED_REL_TYPES = {
-    "TARGETS",
-    "MITIGATES",
-    "CAUSES",
-    "LEADS_TO",
-    "REQUIRES",
-    "APPLIES_TO",
-    "RESPONSIBLE_FOR",
-    "LOCATED_IN",   # useful even if not emphasized in prompt 1
-    "RELATED_TO",
-}
+# ALLOWED_ENTITY_TYPES / ALLOWED_REL_TYPES re-exported from triple_schema (the
+# single source of truth for the KG schema).
 
 
 @dataclass
@@ -78,31 +54,47 @@ def extract_json(text: str) -> Optional[Dict[str, Any]]:
     try:
         return json.loads(candidate)
     except json.JSONDecodeError:
-        return None
+        # The model frequently breaks the overall JSON (stray extra brace,
+        # an unescaped quote, running out of the token budget mid-list)
+        # while still emitting individually well-formed {"head": ...,
+        # "tail": ...} triple objects earlier in the same output. Recover
+        # those instead of dropping the whole chunk.
+        recovered = []
+        for m in re.finditer(r"\{[^{}]*\}", candidate):
+            try:
+                obj = json.loads(m.group(0))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                recovered.append(obj)
+        return {"triples": recovered} if recovered else None
 
 
-# --------- KG Builder ---------
+def _str(v: Any) -> str:
+    """Coerce a triple-field value to a stripped string.
+
+    The model usually emits strings but occasionally emits a bare [] for a
+    field it has nothing to fill in — treat any non-string as empty rather
+    than crashing on .strip().
+    """
+    return v.strip() if isinstance(v, str) else ""
 
 
-class KGBuilder:
-    def __init__(self, cfg_path: str = "config/vector_qwen.yaml"):
-        """
-        Uses Qwen config by default for triple extraction.
-        """
+# --------- Triple extractor ---------
+# Extraction-only: emits a raw triples JSON; src.triple_validate gates it
+# and src.graph_import_triples is the sole Neo4j-writing path (for both this
+# and the curated triples), so the schema gate can't be bypassed by either
+# source.
+
+
+class TripleExtractor:
+    def __init__(self, cfg_path: str, corpus_path: Optional[str] = None):
         self.cfg = load_config(cfg_path)
 
         llm_cfg = LLMConfig(**self.cfg["llm"])
         self.llm = LLMBackend(llm_cfg)
 
-        # Neo4j
-        graph_cfg = self.cfg["graph"]
-        self.driver = GraphDatabase.driver(
-            graph_cfg["neo4j_uri"],
-            auth=(graph_cfg["neo4j_user"], graph_cfg["neo4j_password"]),
-        )
-
-        # Corpus
-        self.corpus_cache = Path(self.cfg["data"]["corpus_cache"])
+        self.corpus_cache = Path(corpus_path) if corpus_path else Path(self.cfg["data"]["corpus_cache"])
         if not self.corpus_cache.exists():
             raise FileNotFoundError(
                 f"Corpus cache not found at {self.corpus_cache}. "
@@ -111,10 +103,6 @@ class KGBuilder:
 
         with self.corpus_cache.open("rb") as f:
             self.chunks: List[Chunk] = pickle.load(f)
-
-        # In-memory KG for visualization
-        self.nodes: Dict[str, KGNode] = {}     # key: node_id
-        self.edges: List[KGEdge] = []
 
     # ------------- Triple extraction prompt -------------
 
@@ -126,7 +114,6 @@ class KGBuilder:
         if len(text) > 3000:
             text = text[:3000]
 
-        # Note: this is aligned with your NotebookLM schema
         prompt = f"""You are an information extraction system.
 
 From the following text about cybersecurity and small businesses (Australian context, policies, threats, controls, surveys, reports), extract up to 5 knowledge triples.
@@ -140,7 +127,7 @@ Each triple has:
 
 Entity type guidance:
 - Organization: businesses, small & medium enterprises, industry bodies, universities, insurers, etc.
-- GovernmentBody: government agencies and regulators (e.g. ACSC, ASD, OAIC, AFP, Department of Home Affairs).
+- GovernmentBody: government agencies and regulators (e.g. ACSC, ASD, OAIC, AFP, Department of Home Affairs, NIST, NCSC, CCCS, ENISA).
 - PolicyOrRegulation: laws, strategies, frameworks, guidelines (e.g. Privacy Act 1988, NIST CSF, Australian Cyber Security Strategy).
 - ThreatOrAttack: phishing, ransomware, business email compromise, scams, malware, data breaches, etc.
 - Vulnerability: lack of funds, weak passwords, unpatched software, lack of in-house skills, shared accounts, underestimation of cyber risk, etc.
@@ -157,7 +144,8 @@ Relation guidance:
 - REQUIRES: a PolicyOrRegulation or contract requires a ControlOrMeasure, reporting, or other action.
 - APPLIES_TO: a PolicyOrRegulation, guideline, or framework applies to a particular Organization, system, or scope.
 - RESPONSIBLE_FOR: an Organization or role is responsible for an action, duty, or outcome.
-- LOCATED_IN: an Organization or GovernmentBody is located in or scoped to a region (e.g. Australia).
+- LOCATED_IN: an Organization or GovernmentBody is located in or scoped to a region (e.g. Australia, the UK, Canada, the EU, the US).
+- VULNERABILITY: an Organization or Actor has, exhibits, or is exposed to a Vulnerability- or ThreatOrAttack-typed entity.
 - RELATED_TO: a general conceptual connection when none of the above fits.
 
 Rules:
@@ -165,7 +153,37 @@ Rules:
 - If you are unsure about an entity type, use "Other".
 - If you are unsure about the relation type, use "RELATED_TO".
 - Do NOT invent information that is not stated or strongly implied.
-- If there are no meaningful triples, return an empty list.
+- Most chunks of a real policy/guidance document DO contain at least one extractable triple
+  (an organization requiring a control, a threat causing an impact, a policy applying to a scope,
+  a survey finding about a group of organizations, etc.) — only return an empty list if the text is
+  genuinely just a title page, table of contents, references list, or contains no factual claims
+  at all. This includes statistical/survey-report text (see EXAMPLE 2) — do not default to an empty
+  list just because the text is a statistic rather than a policy statement; use RELATED_TO.
+- The output key MUST be exactly "triples" (not "triplets" or any other spelling).
+
+EXAMPLE 1 (for a different document, showing the expected level of extraction):
+
+TEXT: "All staff must complete annual privacy training. Failure to patch known vulnerabilities
+has led to a rise in ransomware incidents affecting small organizations."
+
+{{
+  "triples": [
+    {{"head": "Staff", "head_type": "Organization", "relation": "REQUIRES", "tail": "Annual privacy training", "tail_type": "ControlOrMeasure"}},
+    {{"head": "Unpatched known vulnerabilities", "head_type": "Vulnerability", "relation": "LEADS_TO", "tail": "Rise in ransomware incidents", "tail_type": "ImpactOrOutcome"}}
+  ]
+}}
+
+EXAMPLE 2 (survey/statistical-report text — this style still has extractable triples; use RELATED_TO
+when no other relation fits rather than returning an empty list):
+
+TEXT: "55.99% of small enterprises reported making staff aware of their ICT security obligations,
+compared to 92.34% of large enterprises."
+
+{{
+  "triples": [
+    {{"head": "Small enterprises", "head_type": "Organization", "relation": "RELATED_TO", "tail": "Staff awareness of ICT security obligations", "tail_type": "ControlOrMeasure"}}
+  ]
+}}
 
 Return ONLY valid JSON in the following format (no extra text):
 
@@ -186,148 +204,113 @@ TEXT (from document: {doc_name}, chunk id: {chunk_id}):
 """
         return prompt
 
-    def _normalize_entity(self, name: str, ent_type: str) -> Tuple[str, str, str]:
+    # ------------- Main extraction function -------------
+
+    def extract(self, chunks: List[Chunk]) -> List[Dict[str, Any]]:
         """
-        Normalize entity name & type, and produce a node_id.
+        Iterate over the given chunks, extract triples with the LLM, and
+        return them as raw (un-gated) triple dicts ready for src.triple_validate.
         """
-        name = name.strip()
-        if not name:
-            name = "UNKNOWN"
+        raw_triples: List[Dict[str, Any]] = []
 
-        simple_name = name.lower().strip()
-        ent_type = ent_type.strip() if ent_type else "Other"
-        if ent_type not in ALLOWED_ENTITY_TYPES:
-            ent_type = "Other"
+        for i, chunk in enumerate(chunks):
+            if i % 10 == 0:
+                print(f"Processing chunk {i+1}/{len(chunks)} (doc: {chunk.doc_name}, {len(raw_triples)} triples so far)", flush=True)
 
-        node_id = f"{simple_name}|{ent_type}"
-        return node_id, name, ent_type
+            prompt = self.build_triple_prompt(chunk.text, chunk.doc_name, chunk.id)
+            # config/vector_qwen35.yaml's max_time: 6.0 is tuned for interactive
+            # QA latency, not batch extraction — empirically, ~1/4 of extraction
+            # generations were hitting that wall mid-JSON (truncated at ~200 of
+            # the requested 512 tokens), disproportionately on the dense chunks
+            # worth the most triples. Batch extraction isn't latency-sensitive,
+            # so give it real room to finish (observed max ~11s to complete).
+            raw_output = self.llm.generate(prompt, max_new_tokens=512, max_time=30.0)
 
-    # ------------- Neo4j write helpers -------------
+            data = extract_json(raw_output)
+            if not data:
+                continue
 
-    def _merge_node(self, session, node: KGNode):
-        """
-        MERGE an :Entity node in Neo4j.
-        """
-        session.run(
-            """
-            MERGE (e:Entity {name: $name})
-            ON CREATE SET e.type = $type
-            ON MATCH SET e.type = coalesce(e.type, $type)
-            """,
-            name=node.name,
-            type=node.type,
-        )
+            # The extraction model is unreliable about the exact key name
+            # (observed: "triples", "triplets", "tripples", "triple_list",
+            # "triple" across otherwise-correct outputs) — the wrapper dict
+            # always holds exactly one list, so fall back to whichever key
+            # holds a list rather than dropping the chunk over a typo.
+            triples = data.get("triples")
+            if not isinstance(triples, list):
+                triples = next((v for v in data.values() if isinstance(v, list)), None)
+            if not isinstance(triples, list):
+                continue
 
-    def _merge_edge(
-        self,
-        session,
-        source: KGNode,
-        target: KGNode,
-        relation: str,
-        source_doc: str,
-        chunk_id: str,
-    ):
-        """
-        MERGE a :RELATION edge with 'type' property.
-        """
-        relation = relation if relation in ALLOWED_REL_TYPES else "RELATED_TO"
-        session.run(
-            """
-            MATCH (h:Entity {name: $head_name})
-            MATCH (t:Entity {name: $tail_name})
-            MERGE (h)-[r:RELATION {type: $rel_type, source_doc: $source_doc, chunk_id: $chunk_id}]->(t)
-            """,
-            head_name=source.name,
-            tail_name=target.name,
-            rel_type=relation,
-            source_doc=source_doc,
-            chunk_id=chunk_id,
-        )
-
-    # ------------- Main build function -------------
-
-    def build_graph(self, max_chunks: Optional[int] = None):
-        """
-        Iterate over chunks, extract triples with LLM, populate Neo4j and in-memory KG.
-        If max_chunks is provided, process only that many chunks (for faster testing).
-        """
-        total_chunks = len(self.chunks)
-        if max_chunks is not None:
-            total_chunks = min(total_chunks, max_chunks)
-
-        print(f"Building KG from {total_chunks} chunks (out of {len(self.chunks)})")
-
-        with self.driver.session() as session:
-            for i, chunk in enumerate(self.chunks[:total_chunks]):
-                if i % 10 == 0:
-                    print(f"Processing chunk {i+1}/{total_chunks} (doc: {chunk.doc_name})")
-
-                prompt = self.build_triple_prompt(chunk.text, chunk.doc_name, chunk.id)
-                raw_output = self.llm.generate(prompt, max_new_tokens=512)
-
-                data = extract_json(raw_output)
-                if not data or "triples" not in data:
+            for t in triples:
+                if not isinstance(t, dict):
+                    continue
+                t = {k.lower(): v for k, v in t.items()}  # tolerate "Head"/"Tail" casing
+                head = _str(t.get("head"))
+                tail = _str(t.get("tail"))
+                if not head or not tail:
                     continue
 
-                triples = data.get("triples", [])
-                if not isinstance(triples, list):
-                    continue
+                raw_triples.append(
+                    {
+                        "head": head,
+                        "head_type": _str(t.get("head_type")) or "Other",
+                        "relation": _str(t.get("relation")),
+                        "tail": tail,
+                        "tail_type": _str(t.get("tail_type")) or "Other",
+                        "source_document": chunk.doc_name,
+                        "chunk_id": chunk.id,
+                    }
+                )
 
-                for t in triples:
-                    head = t.get("head", "").strip()
-                    tail = t.get("tail", "").strip()
-                    rel = t.get("relation", "").strip().upper()
-                    head_type = t.get("head_type", "Other").strip()
-                    tail_type = t.get("tail_type", "Other").strip()
+        print(f"Extraction complete. {len(raw_triples)} raw triples from {len(chunks)} chunks.")
+        return raw_triples
 
-                    if not head or not tail:
-                        continue
 
-                    if rel not in ALLOWED_REL_TYPES:
-                        rel = "RELATED_TO"
-
-                    head_id, head_name, head_type_norm = self._normalize_entity(head, head_type)
-                    tail_id, tail_name, tail_type_norm = self._normalize_entity(tail, tail_type)
-
-                    if head_id not in self.nodes:
-                        self.nodes[head_id] = KGNode(id=head_id, name=head_name, type=head_type_norm)
-                    if tail_id not in self.nodes:
-                        self.nodes[tail_id] = KGNode(id=tail_id, name=tail_name, type=tail_type_norm)
-
-                    edge = KGEdge(
-                        source_id=head_id,
-                        target_id=tail_id,
-                        relation=rel,
-                        source_doc=chunk.doc_name,
-                        chunk_id=chunk.id,
-                    )
-                    self.edges.append(edge)
-
-                    self._merge_node(session, self.nodes[head_id])
-                    self._merge_node(session, self.nodes[tail_id])
-                    self._merge_edge(
-                        session,
-                        self.nodes[head_id],
-                        self.nodes[tail_id],
-                        rel,
-                        chunk.doc_name,
-                        chunk.id,
-                    )
-
-        print(f"KG build complete. Nodes: {len(self.nodes)}, edges: {len(self.edges)}")
-
-        data_dir = Path("data")
-        data_dir.mkdir(exist_ok=True)
-
-        with (data_dir / "kg_nodes.pkl").open("wb") as f:
-            pickle.dump(self.nodes, f)
-        with (data_dir / "kg_edges.pkl").open("wb") as f:
-            pickle.dump(self.edges, f)
-
-        print("Saved KG nodes/edges to data/kg_nodes.pkl and data/kg_edges.pkl")
+def docs_new_since(baseline_corpus_path: str, chunks: List[Chunk]) -> Set[str]:
+    """doc_names present among `chunks` but absent from the baseline corpus pickle."""
+    with open(baseline_corpus_path, "rb") as f:
+        baseline_chunks: List[Chunk] = pickle.load(f)
+    baseline_docs = {c.doc_name for c in baseline_chunks}
+    return {c.doc_name for c in chunks} - baseline_docs
 
 
 if __name__ == "__main__":
-    # Start with a subset; increase or remove max_chunks once you're happy
-    builder = KGBuilder("config/vector_llama.yaml")
-    builder.build_graph(max_chunks=50)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="config/vector_qwen35.yaml", help="Path to config YAML (fixes the extraction model)")
+    parser.add_argument("--corpus", default=None, help="Override corpus pickle path (defaults to data.corpus_cache in the config)")
+    parser.add_argument("--new-since", default=None, help="Path to a baseline corpus pickle; only chunks for docs NOT in it are extracted")
+    parser.add_argument("--docs", default=None, help="Comma-separated list of doc_names to restrict to (for targeted re-runs), combined with --new-since if both given")
+    parser.add_argument("--max-chunks", type=int, default=None, help="Limit to the first N selected chunks (for smoke tests)")
+    parser.add_argument("--out", default="data/triples_raw.json", help="Output path for raw (un-gated) extracted triples")
+    parser.add_argument("--append", action="store_true", help="Append to --out (if it exists) instead of overwriting, for targeted re-runs over a subset of docs")
+    args = parser.parse_args()
+
+    extractor = TripleExtractor(args.config, corpus_path=args.corpus)
+    chunks = extractor.chunks
+
+    if args.new_since:
+        doc_names = docs_new_since(args.new_since, chunks)
+        print(f"Restricting to {len(doc_names)} docs new since {args.new_since} ({len(doc_names)} docs)")
+        chunks = [c for c in chunks if c.doc_name in doc_names]
+
+    if args.docs:
+        wanted = {d.strip() for d in args.docs.split(",") if d.strip()}
+        print(f"Restricting to {len(wanted)} explicitly named docs")
+        chunks = [c for c in chunks if c.doc_name in wanted]
+
+    if args.max_chunks is not None:
+        chunks = chunks[: args.max_chunks]
+
+    print(f"Extracting triples from {len(chunks)} chunks using {args.config}")
+    raw_triples = extractor.extract(chunks)
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if args.append and out_path.exists():
+        existing = json.loads(out_path.read_text(encoding="utf-8")).get("triples", [])
+        raw_triples = existing + raw_triples
+        print(f"Appending to {len(existing)} existing triples in {out_path}")
+
+    out_path.write_text(json.dumps({"triples": raw_triples}, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"Wrote {len(raw_triples)} raw triples to {out_path}")

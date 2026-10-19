@@ -1,0 +1,29 @@
+# Same as requirements.txt but with transformers 5.x / sentence-transformers 6.x,
+# needed only for Qwen3.5 9B and Ministral 3 8B (see README).
+#
+# torch is CUDA-build-specific and not installable from plain PyPI - install it first with:
+#   pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+# then install the rest of this file.
+
+accelerate==1.11.0
+bert-score==0.3.13
+chromadb==1.3.4
+datasets==4.4.1
+langchain-community==0.4.1
+langchain-text-splitters==1.0.0
+matplotlib==3.8.2
+networkx==3.5
+neo4j==6.0.3
+nltk==3.9.2
+numpy==1.26.4
+pandas==2.1.4
+pillow==12.0.0
+PyMuPDF==1.26.6
+PyYAML==6.0.3
+pyvis==0.3.2
+ragas==0.3.9
+rouge_score==0.1.2
+sentence-transformers==6.1.0
+sentencepiece==0.2.1
+tqdm==4.67.1
+transformers==5.17.0

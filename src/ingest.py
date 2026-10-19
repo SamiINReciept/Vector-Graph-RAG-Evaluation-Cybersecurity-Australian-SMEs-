@@ -35,10 +35,10 @@ def extract_text_from_pdf(pdf_path: Path) -> str:
     return "\n\n".join(texts)
 
 
-def build_corpus(cfg_path: str = "config/base.yaml") -> List[Chunk]:
+def build_corpus(cfg_path: str = "config/base.yaml", out_path: str | None = None) -> List[Chunk]:
     cfg = load_config(cfg_path)
     pdf_dir = Path(cfg["data"]["pdf_dir"])
-    corpus_cache = Path(cfg["data"]["corpus_cache"])
+    corpus_cache = Path(out_path) if out_path else Path(cfg["data"]["corpus_cache"])
     chunk_size = cfg["chunking"]["chunk_size"]
     chunk_overlap = cfg["chunking"]["chunk_overlap"]
 
@@ -102,4 +102,11 @@ def build_corpus(cfg_path: str = "config/base.yaml") -> List[Chunk]:
 
 
 if __name__ == "__main__":
-    build_corpus()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="config/base.yaml", help="Path to config YAML")
+    parser.add_argument("--out", default=None, help="Override output path for the corpus pickle (defaults to data.corpus_cache in the config)")
+    args = parser.parse_args()
+
+    build_corpus(cfg_path=args.config, out_path=args.out)

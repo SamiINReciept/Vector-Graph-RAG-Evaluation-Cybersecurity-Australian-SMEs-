@@ -2,6 +2,7 @@ experiment_name: vector_mistral
 
 data:
   pdf_dir: data/pdfs
+  # must match vector_store.collection below (both built from the 54-doc corpus)
   corpus_cache: data/corpus.pkl
 
 chunking:
@@ -27,11 +28,25 @@ llm:
 vector_store:
   type: chromadb
   persist_dir: data/vector_store
+  collection: corpus
 
 graph:
-  neo4j_uri: #insert your Neo4j URI here, e.g. neo4j+s://XXXXXXXX.databases.neo4j.io
-  neo4j_user: neo4j
-  neo4j_password: #insert your Neo4j password here
+  neo4j_uri: ${NEO4J_URI}
+  neo4j_user: ${NEO4J_USER}
+  neo4j_password: ${NEO4J_PASSWORD}
+
+# Hybrid fusion (src/hybrid_rag.py). Same values across all 6 configs for
+# a fair cross-model comparison; strategy defaults to rrf — the fusion
+# ablation compares rrf/rerank/weighted (alpha only used by weighted) on one model.
+# context_char_budget is derived from the smallest of the 6 models' context
+# windows (Mistral 7B v0.3, 32768 tokens), not Qwen3.5's 262144 — see
+# src/hybrid_rag.py's DEFAULT_CONTEXT_CHAR_BUDGET derivation.
+fusion:
+  strategy: rrf
+  rrf_k: 60
+  alpha: 0.5
+  min_per_branch: 1
+  context_char_budget: 12000
 
 ragas:
   judge_model_name: mistralai/Mistral-7B-Instruct-v0.3

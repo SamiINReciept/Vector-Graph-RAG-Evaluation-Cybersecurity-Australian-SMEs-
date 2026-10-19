@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from PIL import Image, ImageDraw
 
 
@@ -39,18 +42,20 @@ def create_composite(
 
     draw = ImageDraw.Draw(canvas)
 
-    # ---- 1) Purple box on hairball (approx. zoom source region) ----
-    # Here we pick a central-ish region in the hairball image.
-    # You can tweak these fractions if you want the box a bit higher/lower.
-    hb_box_margin_x = int(hb.width * 0.27)
-    hb_box_margin_y = int(hb.height * 0.47)
-    hb_box_width = int(hb.width * 0.10)
-    hb_box_height = int(hb.height * 0.10)
+    # ---- 1) Purple box on hairball (the region the zoom shows) ----
+    # draw_hairball writes the zoomed nodes' bounding box, in image fractions,
+    # next to its own output; without it fall back to a central guess.
+    marker_file = Path(hairball_path).with_suffix(".hub.json")
+    if marker_file.exists():
+        m = json.loads(marker_file.read_text())
+    else:
+        print(f"No {marker_file.name} found — drawing the callout box at a fixed guess instead")
+        m = {"x0": 0.27, "x1": 0.37, "y0": 0.47, "y1": 0.57}
 
-    hb_x1 = hb_x + hb_box_margin_x
-    hb_y1 = hb_y + hb_box_margin_y
-    hb_x2 = hb_x1 + hb_box_width
-    hb_y2 = hb_y1 + hb_box_height
+    hb_x1 = hb_x + int(hb.width * m["x0"])
+    hb_x2 = hb_x + int(hb.width * m["x1"])
+    hb_y1 = hb_y + int(hb.height * m["y0"])
+    hb_y2 = hb_y + int(hb.height * m["y1"])
 
     draw.rectangle([hb_x1, hb_y1, hb_x2, hb_y2], outline=border_color, width=border_width)
 

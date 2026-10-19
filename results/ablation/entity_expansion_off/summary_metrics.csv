@@ -1,0 +1,2 @@
+pipeline,meteor,bertscore_f1,cosine_sim,avg_latency_sec
+hybrid_mistral,0.32945701689088686,0.9026182293891907,0.798561931261499,3.4606563011805216

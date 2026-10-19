@@ -1,0 +1,326 @@
+{
+  "question": "What types of scams do cybercriminals use to target small businesses, and what are the goals of these scams?",
+  "answer": "Cybercriminals use phishing attacks and scam messages to target small businesses, aiming to scam them into sending money or gift cards, clicking on malicious links or attachingements, or giving away sensitive information, such as account passwords. They also try to take over social media accounts and hold them to ransom, compromising account passwords and installing malware. Additionally, they may ask for remote access to computers, install worthless software, or enroll businesses in worthless warranty programs. The ultimate goal is to obtain money, personal information, or sensitive data. (Source: ACSC_Small Business Cyber Security Guide V6.pdf, Small business cyber security guide June 202",
+  "fusion_strategy": "rrf",
+  "intent": {
+    "head_type": null,
+    "tail_type": null,
+    "relations": [],
+    "head_keywords": [],
+    "tail_keywords": [
+      "scams",
+      "cyber criminals",
+      "cybercriminals",
+      "types"
+    ]
+  },
+  "anchor_entities": [
+    "Phishing",
+    "Data",
+    "SMEs",
+    "Organizations",
+    "Small businesses",
+    "Cybercriminals",
+    "Scam messages",
+    "Sending money or gift cards",
+    "Websites",
+    "Employees",
+    "ACSC",
+    "Cyber criminals",
+    "SSEs",
+    "Customers",
+    "customers",
+    "Security measures",
+    "Staff",
+    "Security incidents",
+    "Business",
+    "Businesses",
+    "Larger businesses",
+    "Small business",
+    "Micro businesses",
+    "Cybersecurity",
+    "Micro business",
+    "Malware",
+    "Passwords",
+    "Criminals",
+    "Scammers",
+    "Sensitive information",
+    "Phishing attack",
+    "Phishing attacks",
+    "Damage",
+    "Company",
+    "Malicious links",
+    "SMES",
+    "Security",
+    "Many SMEs",
+    "Employee",
+    "NIST",
+    "Small Business",
+    "Personal Information",
+    "Credit card information",
+    "Scammer",
+    "Cybersecurity incident",
+    "Hackers and cyber criminals",
+    "Less secure businesses",
+    "This publication",
+    "Risk",
+    "Threats",
+    "All businesses",
+    "All business",
+    "Business information",
+    "Hacker",
+    "Hackers",
+    "Website",
+    "Email"
+  ],
+  "facts": [
+    {
+      "head": "Business data",
+      "relation": "REQUIRES",
+      "tail": "Protection from cybercriminals",
+      "prong": "intent",
+      "in_context": true,
+      "text": "Data held by your business is an attractive target to cybercriminals. . . use the recommendations in this guide to help protect your data from being accessed by cybercriminals.",
+      "source_doc": "Small business cyber security guide (June 2023).pdf"
+    },
+    {
+      "head": "Multi-factor authentication (MFA)",
+      "relation": "MITIGATES",
+      "tail": "Cyber criminals accessing online accounts and applications",
+      "prong": "intent",
+      "in_context": true,
+      "text": "One of the most effective ways to protect online accounts and applications from cyber criminals is through multi-factor authentication (MFA).",
+      "source_doc": "Research-Report-Building-a-culture-of-cyber-safety-in-Australian-small-businesses.pdf"
+    },
+    {
+      "head": "Micro sized enterprises",
+      "relation": "VULNERABILITY",
+      "tail": "Especially vulnerable to highly adaptable and cunning cybercriminals",
+      "prong": "intent",
+      "in_context": true,
+      "text": "This makes them especially vulnerable to highly adaptable and cunning cybercriminals who look to exploit vulnerable micro businesses.",
+      "source_doc": "paper_84.pdf"
+    },
+    {
+      "head": "NAS or other servers",
+      "relation": "TARGETS",
+      "tail": "Cybercriminals",
+      "prong": "intent",
+      "in_context": true,
+      "text": "These devices are common targets for cybercriminals because they often store important files or perform important functions.",
+      "source_doc": "Small business cyber security guide (June 2023).pdf"
+    },
+    {
+      "head": "Data breaches",
+      "relation": "RELATED_TO",
+      "tail": "Cybercriminals targeting business data",
+      "prong": "intent",
+      "in_context": true,
+      "text": "Data breaches are on the rise \u2013 don\u2019t let your business fall victim.",
+      "source_doc": "Small business cyber security guide (June 2023).pdf"
+    },
+    {
+      "head": "Organizations",
+      "relation": "RELATED_TO",
+      "tail": "Improved awareness of data types",
+      "prong": "intent",
+      "in_context": true,
+      "text": "Organizations is related to Improved awareness of data types.",
+      "source_doc": "uk_dsit_breaches-survey-main-report_2019.pdf"
+    },
+    {
+      "head": "Phishing",
+      "relation": "CAUSES",
+      "tail": "Malicious file attachments",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "Phishing causes Malicious file attachments.",
+      "source_doc": "eu_enisa_cybersecurity-for-smes-report_2021.pdf"
+    },
+    {
+      "head": "Phishing",
+      "relation": "CAUSES",
+      "tail": "Security incidents",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "Phishing causes Security incidents.",
+      "source_doc": "eu_enisa_cybersecurity-for-smes-report_2021.pdf"
+    },
+    {
+      "head": "Phishing",
+      "relation": "RELATED_TO",
+      "tail": "Malware/Ransomware (common understood risks)",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "Malware, Phishing and Ransomware are the most commonly understood cyber security risks.",
+      "source_doc": "2023_ACSC_Cyber Security and Australian Small Businesses Survey Results_D1.pdf"
+    },
+    {
+      "head": "Data",
+      "relation": "REQUIRES",
+      "tail": "Encryption at rest and in transit",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "Data is encrypted at rest and in transit.",
+      "source_doc": "Information security manual (June 2025).pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "VULNERABILITY",
+      "tail": "Cyber-attacks",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs has a vulnerability related to Cyber-attacks.",
+      "source_doc": "xc_oecd_smes-going-digital_2021.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "VULNERABILITY",
+      "tail": "Lack of resources or expertise to assess cyber-risks",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs has a vulnerability related to Lack of resources or expertise to assess cyber-risks.",
+      "source_doc": "xc_oecd_smes-going-digital_2021.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "APPLIES_TO",
+      "tail": "General Data Protection Regulation (GD)",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs applies to General Data Protection Regulation (GD).",
+      "source_doc": "xc_oecd_smes-going-digital_2021.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "REQUIRES",
+      "tail": "Trade secrecy",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs requires Trade secrecy.",
+      "source_doc": "xc_oecd_smes-going-digital_2021.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "RELATED_TO",
+      "tail": "Digital financial services",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs is related to Digital financial services.",
+      "source_doc": "xc_oecd_d4sme-policy-highlights_2025.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "RELATED_TO",
+      "tail": "Mental well-being challenges",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs is related to Mental well-being challenges.",
+      "source_doc": "xc_oecd_d4sme-policy-highlights_2025.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "VULNERABILITY",
+      "tail": "Cyberattacks",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs has a vulnerability related to Cyberattacks.",
+      "source_doc": "xc_oecd_d4sme-policy-highlights_2024.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "VULNERABILITY",
+      "tail": "Lack of awareness about available training",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs has a vulnerability related to Lack of awareness about available training.",
+      "source_doc": "xc_oecd_d4sme-policy-highlights_2024.pdf"
+    },
+    {
+      "head": "SMEs",
+      "relation": "RELATED_TO",
+      "tail": "Enhanced profitability",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "SMEs is related to Enhanced profitability.",
+      "source_doc": "xc_oecd_d4sme-policy-highlights_2024.pdf"
+    },
+    {
+      "head": "Information Sharing and Analysis Centers",
+      "relation": "APPLIES_TO",
+      "tail": "SMEs",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "Information Sharing and Analysis Centers applies to SMEs.",
+      "source_doc": "eu_enisa_cybersecurity-for-smes-report_2021.pdf"
+    },
+    {
+      "head": "EU and national level recommendations",
+      "relation": "APPLIES_TO",
+      "tail": "SMEs",
+      "prong": "expansion",
+      "in_context": true,
+      "text": "EU and national level recommendations applies to SMEs.",
+      "source_doc": "eu_enisa_cybersecurity-for-smes-report_2021.pdf"
+    }
+  ],
+  "chunks": [
+    {
+      "chunk_id": "doc9_chunk6",
+      "doc_name": "ACSC_Small_Business_Cyber_Security_Guide_V6.pdf",
+      "text": "ACSC  |  Small businesses cyber security guide\n4\n**********\nThreats to small \nbusinesses\nScam messages\nScams are a common way that cybercriminals \ntarget small businesses.  Their goal is \nto scam you or your staff into: \n\u2022\t sending money or gift cards\n\u2022\t clicking on malicious links or attachments\n\u2022\t giving\u00a0away sensitive information, such as passwords. \nCybercriminals may try and scam your business \nthrough email, text messages, phone calls \nand social media.  They will often pretend to \nbe a person\u00a0or organisation you trust.\u00a0\u00a0\nPhishing attacks\nOf particular concern to small businesses are \nphishing attacks.  These scams often contain a \nlink to a fake website where you are encouraged to \nlog in to an account or enter confidential details. \nPhishing attacks typically compromise your \naccount passwords.  Cybercriminals often use this \nmethod to \u201ctakeover\u201d the social media accounts \nof small businesses and hold them to ransom.  \nWays to mitigate",
+      "score": 0.534450352191925,
+      "in_context": true
+    },
+    {
+      "chunk_id": "doc19_chunk6",
+      "doc_name": "Small business cyber security guide (June 2023).pdf",
+      "text": "ACSC  |  Small businesses cyber security guide\n4\n**********\nThreats to small \nbusinesses\nScam messages\nScams are a common way that cybercriminals \ntarget small businesses.  Their goal is \nto scam you or your staff into: \n\u2022\t sending money or gift cards\n\u2022\t clicking on malicious links or attachments\n\u2022\t giving\u00a0away sensitive information, such as passwords. \nCybercriminals may try and scam your business \nthrough email, text messages, phone calls \nand social media.  They will often pretend to \nbe a person\u00a0or organisation you trust.\u00a0\u00a0\nPhishing attacks\nOf particular concern to small businesses are \nphishing attacks.  These scams often contain a \nlink to a fake website where you are encouraged to \nlog in to an account or enter confidential details. \nPhishing attacks typically compromise your \naccount passwords.  Cybercriminals often use this \nmethod to \u201ctakeover\u201d the social media accounts \nof small businesses and hold them to ransom.  \nWays to mitigate",
+      "score": 0.5344504117965698,
+      "in_context": true
+    },
+    {
+      "chunk_id": "doc29_chunk0",
+      "doc_name": "cybersecurity-tips-for-small-business.pdf",
+      "text": "CYBERSECURITY TIPS \nFOR SMALL BUSINESS",
+      "score": 0.5822435021400452,
+      "in_context": true
+    },
+    {
+      "chunk_id": "doc32_chunk66",
+      "doc_name": "eu_enisa_cybersecurity-for-smes-report_2021.pdf",
+      "text": "CYBERSECURITY FOR SMES \nJune 2021 \n \n24 \n \n4. CYBERSECURITY INCIDENTS \nMany SMEs falsely think that because of their small size they are of no interest to \ncybercriminals. There is an assumption that cybercriminals prefer to target larger organizations \nas those organizations have items that are of more interest to criminals, such as large amounts \nof financial details belonging to customers or sensitive and valuable intellectual property. \nHowever, criminals do not target only large organizations and will attack any company no matter \nits size. They often prefer to attack smaller firms as there is a higher likelihood of these \ncompanies not having sophisticated cybersecurity measures in place and therefore easier for \ncriminals to compromise.  \nThe following are real life incidents that occurred against SMEs within the EU since the start of \nthe pandemic and highlight that criminals have no hesitation in taking advantage of poor",
+      "score": 0.649004340171814,
+      "in_context": true
+    },
+    {
+      "chunk_id": "doc46_chunk30",
+      "doc_name": "us_ftc_cybersecurity-for-small-business_2019.pdf",
+      "text": "CYBERSECURITY FOR\nSMALL BUSINESS\nYou get a phone call, pop-up, \nor email telling you there\u2019s a \nproblem with your computer.\nOften, scammers are behind these calls, pop-up \nmessages, and emails. They want to get your \nmoney, personal information, or access to your \nfiles. This can harm your network, put your data \nat risk, and damage your business.\nHOW THE SCAM WORKS\nThe scammers may then:\nAsk you to give them remote \naccess to your computer \u2014 which \nlets them access all information \nstored on it, and on any network \nconnected to it\nInstall malware that gives them \naccess to your computer and \nsensitive data, like user names \nand passwords\nTry to sell you software or repair \nservices that are worthless or \navailable elsewhere for free \nTry to enroll you in a worthless \ncomputer maintenance or \nwarranty program\nAsk for credit card information \nso they can bill you for phony \nservices or services available \nelsewhere for free\nDirect you to websites and ask",
+      "score": 0.6571375131607056,
+      "in_context": true
+    },
+    {
+      "chunk_id": "doc14_chunk20",
+      "doc_name": "Research-Report-Building-a-culture-of-cyber-safety-in-Australian-small-businesses.pdf",
+      "text": "employees using the internet, maybe \nI would be a target because I don\u2019t \nknow what websites they\u2019ve been \non but I\u2019m not concerned about the \nrisk of a cyber attack on my business, \nbecause it\u2019s just too small.\u201d\nMicro business owner \u2014 hairdressing salon  \n(woman, 62, metro VIC)\nIt\u2019s common for small businesses, particularly sole \ntraders and micro businesses in the least cyber-\nsafe segments, to see themselves as \u201clittle fish\u201d \nwho don\u2019t have much to offer in terms of finances or \nvaluable business information. Many assume cyber \ncriminals would gain much more from hacking \na larger company, giving them a false sense of \nsecurity. \nFour in 10 (38%) small businesses still think it\u2019s \nmuch more important for medium and larger \nbusinesses to practice cyber security than it is for \nsmall businesses, and a further 3 in 10 (28%) are on \nthe fence about this. Even among small businesses \nthat see the logic in cyber criminals targeting less",
+      "score": 0.6724810600280762,
+      "in_context": true
+    },
+    {
+      "chunk_id": "doc14_chunk21",
+      "doc_name": "Research-Report-Building-a-culture-of-cyber-safety-in-Australian-small-businesses.pdf",
+      "text": "the fence about this. Even among small businesses \nthat see the logic in cyber criminals targeting less \nsecure small businesses, there is still disbelief that \ntheir business could be a target.\nI wouldn\u2019t think my business would \nbe a target. I suppose I see myself \nas such a little fish. I\u2019m sure there\u2019d \nbe a shark that would be meatier \nand would be able to provide cyber \ncriminals with a lot more.\u201d \nSole trader \u2014 mental health practitioner  \n(woman, 59, regional VIC)\nI don\u2019t believe my small business \nwill be on anyone\u2019s radar to try and \nextract any income out of me. My \nturnover is not enough to be a target. \nI\u2019m not a big enough player and I don\u2019t \nstore customer details or payment \ninformation, all that is stored via a \nthird party.\u201d\nSole trader \u2014 e-commerce  \n(man, 39, regional QLD)\nI think we feel we\u2019re not that big of \na target, so that\u2019s why we haven\u2019t \ndone more than what we have. There \nare bigger businesses out there \ndoing far more volume and far more \ntransactions.\u201d",
+      "score": 0.6813185214996338,
+      "in_context": true
+    },
+    {
+      "chunk_id": "doc49_chunk24",
+      "doc_name": "us_nist_small-business-fundamentals_2016.pdf",
+      "text": "NISTIR 7621 REV. 1 \n \nSMALL BUSINESS INFORMATION SECURITY: \n \nTHE FUNDAMENTALS \n4 \nThis publication is available free of charge from: https://doi.org/10.6028/NIST.IR.7621r1 \n1.1 \nWhy Small Businesses? \nMany businesses in the United States have been putting resources\u2014including people, \ntechnology, and budgets\u2014into protecting themselves from information security and \ncybersecurity threats. As a result, they have become a more difficult target for malicious attacks \nfrom hackers and cyber criminals. Consequently, hackers and cyber criminals are now \nsuccessfully focusing more of their unwanted attention on less secure businesses.  \nBecause small businesses typically don\u2019t have the resources to invest in information security the \nway larger businesses can, many cyber criminals view them as soft targets. Your small business \nmay have money or information that can be valuable to a criminal; your computer may be",
+      "score": 0.6904799938201904,
+      "in_context": true
+    }
+  ],
+  "latency_total": 7.924005508422852
+}

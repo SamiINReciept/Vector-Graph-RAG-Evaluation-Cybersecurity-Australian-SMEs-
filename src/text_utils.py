@@ -1,6 +1,12 @@
 # src/text_utils.py
 
+import logging
 import re
+
+logger = logging.getLogger(__name__)
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
 
 def clean_for_eval(text: str) -> str:
     """
@@ -10,6 +16,12 @@ def clean_for_eval(text: str) -> str:
     """
     if not isinstance(text, str):
         text = str(text)
+
+    # 0) Strip any leaked <think>...</think> reasoning block (chat-template
+    # models) before anything else, so it can't masquerade as the answer.
+    if _THINK_BLOCK_RE.search(text):
+        logger.warning("clean_for_eval: stripped a <think>...</think> block from model output")
+        text = _THINK_BLOCK_RE.sub("", text)
 
     # 1) Keep only first paragraph (before first blank line)
     parts = [p.strip() for p in text.strip().split("\n\n") if p.strip()]

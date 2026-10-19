@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Dict, Any
 
+import numpy as np
 import chromadb
 from chromadb.config import Settings
 
@@ -23,16 +24,29 @@ class RetrievedChunk:
 
 
 class VectorRAG:
-    def __init__(self, cfg_path: str = "config/base.yaml"):
+    def __init__(
+        self,
+        cfg_path: str = "config/base.yaml",
+        llm: LLMBackend | None = None,
+        embedder: EmbeddingBackend | None = None,
+    ):
         self.cfg = load_config(cfg_path)
 
-        # LLM backend
-        llm_cfg = LLMConfig(**self.cfg["llm"])
-        self.llm = LLMBackend(llm_cfg)
+        # LLM backend — reuse a pre-loaded one if given (the evaluation harness
+        # loads each model once), otherwise build our own from config.
+        if llm is not None:
+            self.llm = llm
+        else:
+            llm_cfg = LLMConfig(**self.cfg["llm"])
+            self.llm = LLMBackend(llm_cfg)
 
-        # Embedding backend
-        emb_cfg = EmbeddingConfig(**self.cfg["embedding"])
-        self.embedder = EmbeddingBackend(emb_cfg)
+        # Embedding backend — reuse a pre-loaded one if given (shared with
+        # HybridRAG), otherwise build our own from config.
+        if embedder is not None:
+            self.embedder = embedder
+        else:
+            emb_cfg = EmbeddingConfig(**self.cfg["embedding"])
+            self.embedder = EmbeddingBackend(emb_cfg)
 
         # ChromaDB client & collection
         vs_cfg = self.cfg["vector_store"]
@@ -43,11 +57,14 @@ class VectorRAG:
             path=persist_dir,
             settings=Settings(anonymized_telemetry=False),
         )
-        self.collection_name = "corpus"
+        self.collection_name = vs_cfg.get("collection", "corpus")
         self.collection = self.client.get_or_create_collection(name=self.collection_name)
 
         # Corpus path
         self.corpus_cache = Path(self.cfg["data"]["corpus_cache"])
+
+        # Lazily loaded, only when rerank="cross_encoder" is actually used
+        self._cross_encoder = None
 
     def build_index(self, force_rebuild: bool = False):
         """
@@ -93,35 +110,94 @@ class VectorRAG:
         )
         print("Index build complete.")
 
-    def retrieve(self, question: str, top_k: int = 5) -> List[RetrievedChunk]:
+    @staticmethod
+    def _cosine(a: np.ndarray, b: np.ndarray) -> float:
+        na, nb = np.linalg.norm(a), np.linalg.norm(b)
+        if na == 0 or nb == 0:
+            return 0.0
+        return float(np.dot(a, b) / (na * nb))
+
+    def _mmr_select(
+        self, query_emb: List[float], candidates: List[tuple], top_k: int, lambda_mult: float = 0.5
+    ) -> List[tuple]:
+        """Maximal Marginal Relevance: pick top_k candidates balancing query
+        relevance against redundancy with what's already selected (
+        so top-k chunks aren't 5 near-duplicates from one document)."""
+        query_vec = np.array(query_emb)
+        cand_vecs = [np.array(c[4]) for c in candidates]
+        relevance = [self._cosine(query_vec, v) for v in cand_vecs]
+
+        selected: List[int] = []
+        remaining = list(range(len(candidates)))
+        while remaining and len(selected) < top_k:
+            if not selected:
+                best = max(remaining, key=lambda i: relevance[i])
+            else:
+                def mmr_score(i):
+                    diversity = max(self._cosine(cand_vecs[i], cand_vecs[j]) for j in selected)
+                    return lambda_mult * relevance[i] - (1 - lambda_mult) * diversity
+                best = max(remaining, key=mmr_score)
+            selected.append(best)
+            remaining.remove(best)
+        return [candidates[i] for i in selected]
+
+    def _cross_encoder_rerank(self, question: str, candidates: List[tuple], top_k: int) -> List[tuple]:
+        """Rerank the candidate pool with a cross-encoder, CPU-resident so it
+        never contends with the LLM for VRAM."""
+        if self._cross_encoder is None:
+            from sentence_transformers import CrossEncoder
+            self._cross_encoder = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2", device="cpu")
+        pairs = [(question, c[2]) for c in candidates]
+        scores = self._cross_encoder.predict(pairs)
+        order = np.argsort(-np.array(scores))[:top_k]
+        return [candidates[i] for i in order]
+
+    def retrieve(
+        self, question: str, top_k: int = 5, rerank: str = "none", fetch_k: int | None = None
+    ) -> List[RetrievedChunk]:
         """
         Embed the question, retrieve top-k chunks from Chroma.
+
+        rerank: "none" (default), "mmr", or "cross_encoder". When reranking,
+        first fetch a wider candidate
+        pool (fetch_k, default max(4*top_k, 20)) by plain similarity, then
+        rerank down to top_k.
         """
         query_emb = self.embedder.embed([question])[0]
 
+        pool_k = top_k if rerank == "none" else (fetch_k or max(4 * top_k, 20))
+        include = ["documents", "metadatas", "distances"]
+        if rerank == "mmr":
+            include.append("embeddings")
+
         res = self.collection.query(
             query_embeddings=[query_emb],
-            n_results=top_k,
-            include=["documents", "metadatas", "distances"],
+            n_results=pool_k,
+            include=include,
         )
 
-        retrieved: List[RetrievedChunk] = []
         ids = res["ids"][0]
         docs = res["documents"][0]
         metas = res["metadatas"][0]
         distances = res["distances"][0]
+        embeddings = res["embeddings"][0] if rerank == "mmr" else [None] * len(ids)
 
-        for cid, doc, meta, dist in zip(ids, docs, metas, distances):
-            retrieved.append(
-                RetrievedChunk(
-                    chunk_id=cid,
-                    doc_name=meta.get("doc_name", ""),
-                    text=doc,
-                    score=float(dist),
-                )
-            )
+        candidates = [
+            (cid, meta.get("doc_name", ""), doc, float(dist), emb)
+            for cid, doc, meta, dist, emb in zip(ids, docs, metas, distances, embeddings)
+        ]
 
-        return retrieved
+        if rerank == "mmr":
+            selected = self._mmr_select(query_emb, candidates, top_k)
+        elif rerank == "cross_encoder":
+            selected = self._cross_encoder_rerank(question, candidates, top_k)
+        else:
+            selected = candidates[:top_k]
+
+        return [
+            RetrievedChunk(chunk_id=c[0], doc_name=c[1], text=c[2], score=c[3])
+            for c in selected
+        ]
 
     def build_prompt(self, question: str, contexts: List[RetrievedChunk]) -> str:
         """
@@ -156,13 +232,15 @@ ANSWER:
 """
         return prompt
 
-    def answer(self, question: str, top_k: int = 5) -> Dict[str, Any]:
+    def answer(
+        self, question: str, top_k: int = 5, rerank: str = "none", fetch_k: int | None = None
+    ) -> Dict[str, Any]:
         """
         Full pipeline: retrieve, then generate answer with LLM.
         Returns answer, contexts, and latencies.
         """
         t0 = time.time()
-        retrieved = self.retrieve(question, top_k=top_k)
+        retrieved = self.retrieve(question, top_k=top_k, rerank=rerank, fetch_k=fetch_k)
         t1 = time.time()
 
         prompt = self.build_prompt(question, retrieved)
@@ -201,14 +279,26 @@ ANSWER:
 
 
 if __name__ == "__main__":
-    # Small manual test
-    rag = VectorRAG("config/vector_qwen.yaml") #temporary hard coding of config, will be passed as argparse later
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Vector RAG demo / index build")
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="config/vector_qwen.yaml",
+        help="Path to YAML config (must contain llm + embedding + vector_store sections)",
+    )
+    parser.add_argument(
+        "--question",
+        type=str,
+        default="Summarize the main topic of these documents.",
+        help="Test question to ask via VectorRAG",
+    )
+    args = parser.parse_args()
+
+    rag = VectorRAG(args.config)
     rag.build_index(force_rebuild=False)
-    q = "Summarize the main topic of these documents."
-    result = rag.answer(q, top_k=5)
+    result = rag.answer(args.question, top_k=5)
     print("Q:", result["question"])
     print("A:", result["answer"])
     print("Used chunks:", len(result["contexts"]))
-
-
-# python -m src.vector_rag --config config/vector_llama.yaml 
